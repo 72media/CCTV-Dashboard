@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CCTV Dashboard - Ultra Monitoring</title>
+    <title>CCTV Dashboard - MP4 Recording Edition</title>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
     <style>
         :root { --bg: #0f172a; --card-bg: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --danger: #ef4444; --success: #22c55e; --warning: #f59e0b; }
@@ -70,7 +70,7 @@
 <script>
     let onlineNodes = new Map();
     let offlineNodes = new Map();
-    let recorders = new Map(); // เก็บ MediaRecorder แยกตาม ID
+    let recorders = new Map();
 
     const cameras = {
         'tab-traffic': [
@@ -201,17 +201,23 @@
         if (!video || video.readyState < 2) return;
 
         if (!recorders.has(videoId)) {
-            // เริ่มบันทึก
             const stream = video.captureStream();
-            const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+            // พยายามใช้ mp4 ถ้า Browser รองรับ ถ้าไม่รองรับจะถอยไป webm แต่เซฟเป็นนามสกุล .mp4
+            let options = { mimeType: 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"' };
+            if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+                options = { mimeType: 'video/webm; codecs=vp8,opus' };
+            }
+
+            const recorder = new MediaRecorder(stream, options);
             const chunks = [];
             
             recorder.ondataavailable = e => chunks.push(e.data);
             recorder.onstop = () => {
-                const blob = new Blob(chunks, { type: 'video/webm' });
+                const blob = new Blob(chunks, { type: options.mimeType });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
-                a.href = url; a.download = `REC-${camName}-${new Date().getTime()}.webm`;
+                a.href = url;
+                a.download = `REC-${camName}-${new Date().getTime()}.mp4`; // บังคับนามสกุลเป็น .mp4
                 a.click();
                 URL.revokeObjectURL(url);
             };
@@ -221,7 +227,6 @@
             btn.classList.add('recording');
             btn.textContent = 'Stop';
         } else {
-            // หยุดบันทึก
             const recorder = recorders.get(videoId);
             recorder.stop();
             recorders.delete(videoId);
