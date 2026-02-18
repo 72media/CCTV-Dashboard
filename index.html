@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CCTV Dashboard - Ultra Monitoring</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        :root { --bg: #0f172a; --card-bg: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --danger: #ef4444; --success: #22c55e; --warning: #f59e0b; }
+        body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: 20px; }
+        header { text-align: center; margin-bottom: 25px; }
+        
+        .status-bar { margin-top: 10px; font-size: 14px; color: #94a3b8; line-height: 1.6; }
+        .status-online { color: var(--success); font-weight: bold; }
+        .status-offline { color: var(--danger); font-weight: bold; }
+        .offline-list { color: var(--warning); font-style: italic; font-size: 13px; }
+
+        .tabs { display: flex; justify-content: center; gap: 10px; margin-bottom: 25px; flex-wrap: wrap; }
+        .tab-btn { padding: 10px 20px; background: var(--card-bg); border: 1px solid #334155; color: var(--text); border-radius: 8px; cursor: pointer; transition: 0.2s; }
+        .tab-btn.active { background: var(--accent); color: #000; font-weight: bold; }
+        
+        .grid { display: none; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 15px; }
+        .grid.active { display: grid; }
+
+        .cam-card { background: var(--card-bg); border-radius: 12px; overflow: hidden; border: 1px solid #334155; position: relative; }
+        .cam-header { position: relative; padding: 8px; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 5; }
+        .cam-info { font-size: 13px; font-weight: 700; color: var(--accent); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 85px; }
+        
+        .controls { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); display: flex; gap: 4px; z-index: 10; }
+        .btn-icon { background: var(--card-bg); color: white; border: 1px solid #475569; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 10px; transition: 0.2s; display: flex; align-items: center; justify-content: center; }
+        .btn-snap { background: var(--success); border: none; }
+        .btn-rec { background: var(--warning); border: none; color: #000; font-weight: bold; }
+        .btn-rec.recording { background: var(--danger); color: white; animation: blink 1s infinite; }
+        .btn-close { background: var(--danger); border: none; }
+        
+        @keyframes blink { 50% { opacity: 0.5; } }
+
+        .live-badge { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); background: var(--danger); color: white; font-size: 9px; padding: 2px 5px; border-radius: 3px; font-weight: bold; z-index: 10; }
+        .live-badge.offline { background: #64748b; }
+
+        video { width: 100%; aspect-ratio: 16/9; background: #000; display: block; }
+        canvas { display: none; }
+    </style>
+</head>
+<body>
+
+<header>
+    <h1>ระบบตรวจสอบ CCTV นครศรีธรรมราช & ทุ่งสง</h1>
+    <div class="status-bar">
+        สถานะ: <span id="online-count" class="status-online">0</span> ออนไลน์ | 
+        <span id="offline-count" class="status-offline">0</span> ออฟไลน์ 
+        <span id="offline-names" class="offline-list"></span>
+    </div>
+</header>
+
+<div class="tabs">
+    <button class="tab-btn active" onclick="showTab('tab-traffic')">จราจร (18)</button>
+    <button class="tab-btn" onclick="showTab('tab-school')">โรงเรียน (38)</button>
+    <button class="tab-btn" onclick="showTab('tab-water')">ระดับน้ำ (28)</button>
+    <button class="tab-btn" onclick="showTab('tab-safety')">เซฟตี้โซน (9)</button>
+</div>
+
+<div id="tab-traffic" class="grid active"></div>
+<div id="tab-school" class="grid"></div>
+<div id="tab-water" class="grid"></div>
+<div id="tab-safety" class="grid"></div>
+
+<canvas id="snapshot-canvas"></canvas>
+
+<script>
+    let onlineNodes = new Map();
+    let offlineNodes = new Map();
+    let recorders = new Map(); // เก็บ MediaRecorder แยกตาม ID
+
+    const cameras = {
+        'tab-traffic': [
+            { n: "จราจร - สถานีรถไฟ 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ01.m3u8" },
+            { n: "จราจร - สถานีรถไฟ 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ02.m3u8" },
+            { n: "จราจร - แยกเนรมิตร 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ03.m3u8" },
+            { n: "จราจร - แยกเนรมิตร 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ04.m3u8" },
+            { n: "จราจร - สี่แยกท่าวัง 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ07.m3u8" },
+            { n: "จราจร - สี่แยกท่าวัง 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ08.m3u8" },
+            { n: "จราจร - สามแยกท่าด่าน 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ09.m3u8" },
+            { n: "จราจร - สามแยกท่าด่าน 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ10.m3u8" },
+            { n: "จราจร - หน้าตลาดคูขวาง 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ11.m3u8" },
+            { n: "จราจร - หน้าตลาดคูขวาง 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ12.m3u8" },
+            { n: "จราจร - สี่แยกคูขวาง 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ13.m3u8" },
+            { n: "จราจร - สี่แยกคูขวาง 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ14.m3u8" },
+            { n: "จราจร - สหไทยพลาซ่า 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ15.m3u8" },
+            { n: "จราจร - สหไทยพลาซ่า 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ16.m3u8" },
+            { n: "จราจร - ถนนวัดคิด 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ17.m3u8" },
+            { n: "จราจร - ถนนวัดคิด 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ18.m3u8" },
+            { n: "จราจร - สี่แยกบูรณาราม 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ19.m3u8" },
+            { n: "จราจร - สี่แยกบูรณาราม 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ20.m3u8" }
+        ],
+        'tab-school': [
+            { n: "หน้า ร.ร. ศาลามีชัย (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS01.m3u8" },
+            { n: "หน้า ร.ร. ศาลามีชัย (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS02.m3u8" },
+            { n: "หน้า ร.ร. เพชรจริก (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS03.m3u8" },
+            { n: "หน้า ร.ร. เพชรจริก (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS04.m3u8" },
+            { n: "หลัง ร.ร. เพชรจริก (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS05.m3u8" },
+            { n: "หลัง ร.ร. เพชรจริก (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS06.m3u8" },
+            { n: "หน้า ร.ร. วัดท้าวโคตร (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS07.m3u8" },
+            { n: "หน้า ร.ร. วัดท้าวโคตร (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS08.m3u8" },
+            { n: "หน้า ร.ร. เสมาเมือง (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS09.m3u8" },
+            { n: "หน้า ร.ร. เสมาเมือง (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS10.m3u8" },
+            { n: "หน้า ร.ร. มเหยงคณ์ (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS11.m3u8" },
+            { n: "หน้า ร.ร. มเหยงคณ์ (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS12.m3u8" },
+            { n: "หน้า ร.ร. อนุบาลจังหวัด (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS13.m3u8" },
+            { n: "หน้า ร.ร. อนุบาลจังหวัด (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS14.m3u8" },
+            { n: "สนามหน้าเมือง (หน้ากัลฯ) 1", u: "https://streaming.noc.nakhoncity.org/live/NSS15.m3u8" },
+            { n: "สนามหน้าเมือง (หน้ากัลฯ) 2", u: "https://streaming.noc.nakhoncity.org/live/NSS16.m3u8" },
+            { n: "หน้า ร.ร. เสาธงทอง (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS17.m3u8" },
+            { n: "หน้า ร.ร. เสาธงทอง (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS18.m3u8" },
+            { n: "หน้า ร.ร. วัดใหญ่ (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS19.m3u8" },
+            { n: "หน้า ร.ร. วัดใหญ่ (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS20.m3u8" },
+            { n: "หน้า ร.ร. ศรีธรรมราช (อนุบาล) 1", u: "https://streaming.noc.nakhoncity.org/live/NSS21.m3u8" },
+            { n: "หน้า ร.ร. ศรีธรรมราช (อนุบาล) 2", u: "https://streaming.noc.nakhoncity.org/live/NSS22.m3u8" },
+            { n: "หน้า ร.ร. ศรีธรรมราช (มัธยม) 1", u: "https://streaming.noc.nakhoncity.org/live/NSS23.m3u8" },
+            { n: "หน้า ร.ร. ศรีธรรมราช (มัธยม) 2", u: "https://streaming.noc.nakhoncity.org/live/NSS24.m3u8" },
+            { n: "หน้า ร.ร. เทคนิคฯ (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS25.m3u8" },
+            { n: "หน้า ร.ร. เทคนิคฯ (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS26.m3u8" },
+            { n: "หน้า ร.ร. วัดศรีทวี (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS27.m3u8" },
+            { n: "หน้า ร.ร. วัดศรีทวี (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS28.m3u8" },
+            { n: "หน้า ร.ร. จรัสพิชาการ (1)", u: "https://streaming.noc.nakhoncity.org/live/NSS29.m3u8" },
+            { n: "หน้า ร.ร. จรัสพิชาการ (2)", u: "https://streaming.noc.nakhoncity.org/live/NSS30.m3u8" },
+            { n: "สามแยกหัวหลาง (อนุบาลบ้านเด็ก)", u: "https://streaming.noc.nakhoncity.org/live/NSS31.m3u8" },
+            { n: "อนุบาลลูกรัก", u: "https://streaming.noc.nakhoncity.org/live/NSS32.m3u8" },
+            { n: "หน้าอนุบาลภิญญรัตน์", u: "https://streaming.noc.nakhoncity.org/live/NSS33.m3u8" },
+            { n: "หน้าโรงเรียนนครพาณิชย์ 1", u: "https://streaming.noc.nakhoncity.org/live/NSS34.m3u8" },
+            { n: "หน้าโรงเรียนนครพาณิชย์ 2", u: "https://streaming.noc.nakhoncity.org/live/NSS35.m3u8" },
+            { n: "วงเวียนวัดท่าโพธิ์ 1", u: "https://streaming.noc.nakhoncity.org/live/NSS36.m3u8" },
+            { n: "วงเวียนวัดท่าโพธิ์ 2", u: "https://streaming.noc.nakhoncity.org/live/NSS37.m3u8" },
+            { n: "หน้า ร.ร. เบญจมราชูทิศ", u: "https://streaming.noc.nakhoncity.org/live/NSS38.m3u8" }
+        ],
+        'tab-water': [
+            { n: "คลองท่าใหญ่ (1)", u: "https://streaming.noc.nakhoncity.org/live/NSW01.m3u8" },
+            { n: "คลองท่าใหญ่ (2)", u: "https://streaming.noc.nakhoncity.org/live/NSW02.m3u8" },
+            { n: "คลองท่าใหญ่ (3)", u: "https://streaming.noc.nakhoncity.org/live/NSW03.m3u8" },
+            { n: "คลองป่าเหล้า", u: "https://streaming.noc.nakhoncity.org/live/NSW04.m3u8" },
+            { n: "รามราชท้ายน้ำ", u: "https://streaming.noc.nakhoncity.org/live/NSW05.m3u8" },
+            { n: "คลองหน้าเมือง", u: "https://streaming.noc.nakhoncity.org/live/NSW06.m3u8" },
+            { n: "สะพานราเมศวร์", u: "https://streaming.noc.nakhoncity.org/live/NSW07.m3u8" },
+            { n: "คลองคูพาย (มหาราช)", u: "https://streaming.noc.nakhoncity.org/live/NSW08.m3u8" },
+            { n: "แยกหมอปาน", u: "https://streaming.noc.nakhoncity.org/live/NSW09.m3u8" },
+            { n: "ปั้มน้ำคลองลำเหมือง", u: "https://streaming.noc.nakhoncity.org/live/NSW10.m3u8" },
+            { n: "ซอยรวมแพทย์", u: "https://streaming.noc.nakhoncity.org/live/NSW11.m3u8" },
+            { n: "แยกสารีบุตรใน", u: "https://streaming.noc.nakhoncity.org/live/NSW12.m3u8" },
+            { n: "วงเวียนนอกไร่", u: "https://streaming.noc.nakhoncity.org/live/NSW13.m3u8" },
+            { n: "สี่แยกพะเนียดใน", u: "https://streaming.noc.nakhoncity.org/live/NSW14.m3u8" },
+            { n: "สี่แยกหลังวัดชะเมา", u: "https://streaming.noc.nakhoncity.org/live/NSW15.m3u8" },
+            { n: "ปากซอยต้นหว้า", u: "https://streaming.noc.nakhoncity.org/live/NSW16.m3u8" },
+            { n: "ท้ายซอยเจริญสุข", u: "https://streaming.noc.nakhoncity.org/live/NSW17.m3u8" },
+            { n: "สี่แยกมุมป้อมใน", u: "https://streaming.noc.nakhoncity.org/live/NSW18.m3u8" },
+            { n: "สี่แยกบ่ออ่าง-โรบินสัน", u: "https://streaming.noc.nakhoncity.org/live/NSW19.m3u8" },
+            { n: "สี่แยกประตูขาวใน", u: "https://streaming.noc.nakhoncity.org/live/NSW20.m3u8" },
+            { n: "ถนนกรแก้ว (1)", u: "https://streaming.noc.nakhoncity.org/live/NSW21.m3u8" },
+            { n: "ถนนกรแก้ว (2)", u: "https://streaming.noc.nakhoncity.org/live/NSW22.m3u8" },
+            { n: "ทุ่งสง - คลองท่าเลา", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongThaLao.m3u8" },
+            { n: "ทุ่งสง - คลองท่าโหลน", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongThaLhon.m3u8" },
+            { n: "ทุ่งสง - คลองท่าแพ", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongThaPhae.m3u8" },
+            { n: "ทุ่งสง - คลองท่าเลา (เขาปรีดี)", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongThalaoKaopreedee.m3u8" },
+            { n: "ทุ่งสง - คลองท่าโหลน (นาเหนือ)", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongThalonNanuea.m3u8" },
+            { n: "ทุ่งสง - คลองตม", u: "https://tsgcctv.fortiddns.com:8088/hls/KhlongTom.m3u8" }
+        ],
+        'tab-safety': [
+            { n: "เซฟตี้ - ถนนวัดคิด 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ18.m3u8" },
+            { n: "เซฟตี้ - แยกเนรมิตร 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ03.m3u8" },
+            { n: "เซฟตี้ - สหไทยพลาซ่า 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ16.m3u8" },
+            { n: "เซฟตี้ - สถานีรถไฟ 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ02.m3u8" },
+            { n: "เซฟตี้ - สามแยกท่าด่าน 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ10.m3u8" },
+            { n: "เซฟตี้ - สามแยกเทวราช 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ06.m3u8" },
+            { n: "เซฟตี้ - สี่แยกคูขวาง 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ14.m3u8" },
+            { n: "เซฟตี้ - สี่แยกท่าวัง 1", u: "https://streaming.noc.nakhoncity.org/live/NSZ07.m3u8" },
+            { n: "เซฟตี้ - หน้าตลาดคูขวาง 2", u: "https://streaming.noc.nakhoncity.org/live/NSZ12.m3u8" }
+        ]
+    };
+
+    function updateStatusDisplay() {
+        document.getElementById('online-count').textContent = onlineNodes.size;
+        document.getElementById('offline-count').textContent = offlineNodes.size;
+        const offlineNamesArr = Array.from(offlineNodes.values());
+        document.getElementById('offline-names').textContent = offlineNamesArr.length > 0 ? ` (${offlineNamesArr.join(', ')})` : "";
+    }
+
+    function takeSnapshot(videoId, camName) {
+        const video = document.getElementById(videoId);
+        const canvas = document.getElementById('snapshot-canvas');
+        if (video && video.readyState >= 2) {
+            canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0);
+            const link = document.createElement('a');
+            link.download = `CCTV-${camName}-${new Date().getTime()}.jpg`;
+            link.href = canvas.toDataURL('image/jpeg');
+            link.click();
+        }
+    }
+
+    function toggleRecording(btn, videoId, camName) {
+        const video = document.getElementById(videoId);
+        if (!video || video.readyState < 2) return;
+
+        if (!recorders.has(videoId)) {
+            // เริ่มบันทึก
+            const stream = video.captureStream();
+            const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+            const chunks = [];
+            
+            recorder.ondataavailable = e => chunks.push(e.data);
+            recorder.onstop = () => {
+                const blob = new Blob(chunks, { type: 'video/webm' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url; a.download = `REC-${camName}-${new Date().getTime()}.webm`;
+                a.click();
+                URL.revokeObjectURL(url);
+            };
+
+            recorder.start();
+            recorders.set(videoId, recorder);
+            btn.classList.add('recording');
+            btn.textContent = 'Stop';
+        } else {
+            // หยุดบันทึก
+            const recorder = recorders.get(videoId);
+            recorder.stop();
+            recorders.delete(videoId);
+            btn.classList.remove('recording');
+            btn.textContent = 'Rec';
+        }
+    }
+
+    function init() {
+        Object.keys(cameras).forEach(tabId => {
+            const container = document.getElementById(tabId);
+            cameras[tabId].forEach((cam, idx) => {
+                const uniqueId = `${tabId}-${idx}`;
+                const card = document.createElement('div');
+                card.className = 'cam-card';
+                card.id = `card-${uniqueId}`;
+                card.innerHTML = `
+                    <div class="cam-header">
+                        <div id="badge-${uniqueId}" class="live-badge">LIVE</div>
+                        <div class="cam-info">${cam.n}</div>
+                        <div class="controls">
+                            <button class="btn-icon btn-snap" title="ถ่ายภาพ" onclick="takeSnapshot('vid-${uniqueId}', '${cam.n}')">📸</button>
+                            <button id="rec-${uniqueId}" class="btn-icon btn-rec" title="บันทึกวิดีโอ" onclick="toggleRecording(this, 'vid-${uniqueId}', '${cam.n}')">Rec</button>
+                            <button class="btn-icon btn-close" title="ปิด" onclick="closeCamera('card-${uniqueId}')">✕</button>
+                        </div>
+                    </div>
+                    <video id="vid-${uniqueId}" controls muted autoplay playsinline crossorigin="anonymous"></video>
+                `;
+                container.appendChild(card);
+                
+                const video = document.getElementById(`vid-${uniqueId}`);
+                const badge = document.getElementById(`badge-${uniqueId}`);
+
+                if (Hls.isSupported()) {
+                    const hls = new Hls({ manifestLoadingMaxRetry: 1 });
+                    hls.loadSource(cam.u); hls.attachMedia(video);
+                    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                        onlineNodes.set(uniqueId, cam.n); offlineNodes.delete(uniqueId);
+                        badge.classList.remove('offline'); badge.textContent = "LIVE";
+                        updateStatusDisplay();
+                    });
+                    hls.on(Hls.Events.ERROR, (e, data) => {
+                        if (data.fatal) {
+                            offlineNodes.set(uniqueId, cam.n); onlineNodes.delete(uniqueId);
+                            badge.classList.add('offline'); badge.textContent = "OFFLINE";
+                            updateStatusDisplay();
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    function closeCamera(cardId) {
+        const card = document.getElementById(cardId);
+        if (card) {
+            const id = cardId.replace('card-', '');
+            onlineNodes.delete(id); offlineNodes.delete(id); updateStatusDisplay();
+            const video = card.querySelector('video');
+            if (video) { video.pause(); video.src = ""; }
+            card.style.opacity = '0'; setTimeout(() => card.remove(), 300);
+        }
+    }
+
+    function showTab(tabId) {
+        document.querySelectorAll('.grid').forEach(g => g.classList.remove('active'));
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.getElementById(tabId).classList.add('active');
+        event.currentTarget.classList.add('active');
+    }
+
+    window.onload = init;
+</script>
+</body>
+</html>
